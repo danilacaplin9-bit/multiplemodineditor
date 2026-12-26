@@ -41,6 +41,7 @@ class LayoutOverlay : public CCLayer {
     CCDrawNode* m_bars = nullptr;
     std::map<CCNode*, float> m_alpha;
     std::map<CCNode*, std::pair<Ref<CCNode>, GLubyte>> m_opacity;
+    std::map<CCNode*, bool> m_cascade;
     int m_drag = -1; // 0 = move, 1 = size, 2 = opacity
 
 public:
@@ -54,31 +55,22 @@ public:
         return std::string(typeid(*node).name()) + "#" + std::to_string(n);
     }
 
-    // Two separate layouts: "New" and "Old"
-    static bool isOld() { return Mod::get()->getSavedValue<bool>("old", false); }
-    static char const* slot() { return isOld() ? "layout-old" : "layout"; }
+    static char const* slot() { return "layout-2"; }
 
     static matjson::Value load() {
         return Mod::get()->getSavedValue<matjson::Value>(slot(), matjson::Value::object());
     }
 
-    void switchLayout() {
-        for (auto& [node, base] : m_base) {
-            node->setPosition(base.pos);
-            node->setScale(base.scale);
-            this->fade(node, 1.f);
-        }
-        m_base.clear();
-        m_keys.clear();
-        m_alpha.clear();
-        m_selected = nullptr;
-        Mod::get()->setSavedValue("old", !isOld());
-        this->apply();
-    }
-
     // Fades every part of a group, relative to its original opacity
     void fade(CCNode* node, float alpha) {
-        if (auto rgba = typeinfo_cast<CCRGBAProtocol*>(node)) {
+        auto rgba = typeinfo_cast<CCRGBAProtocol*>(node);
+        if (rgba && alpha >= 1.f && m_opacity.count(node)) {
+            // back to exactly how the game made it
+            rgba->setOpacity(m_opacity[node].second);
+            rgba->setCascadeOpacityEnabled(m_cascade[node]);
+            m_opacity.erase(node);
+        } else if (rgba && alpha < 1.f) {
+            if (!m_cascade.count(node)) m_cascade[node] = rgba->isCascadeOpacityEnabled();
             if (!m_opacity.count(node)) m_opacity[node] = {node, rgba->getOpacity()};
             rgba->setCascadeOpacityEnabled(false);
             rgba->setOpacity(static_cast<GLubyte>(m_opacity[node].second * alpha));
@@ -124,7 +116,7 @@ public:
     void apply() {
         auto data = load();
         for (auto node : CCArrayExt<CCNode*>(m_ui->getChildren())) {
-            if (node == this || m_base.count(node)) continue;
+            if (node == this || m_base.count(node) || std::string(node->getID()).find("overlay") != std::string::npos) continue;
             auto key = keyFor(m_ui, node);
             m_base[node] = {node->getPosition(), node->getScale()};
             m_keys[node] = key;
@@ -325,12 +317,6 @@ class $modify(LayoutEditorUI, EditorUI) {
         button->setPosition({win.width / 2 - 110, win.height - 20});
         menu->addChild(button);
 
-        auto oldSprite = ButtonSprite::create(LayoutOverlay::isOld() ? "Old" : "New");
-        oldSprite->setScale(.5f);
-        auto toggle = CCMenuItemSpriteExtra::create(
-            oldSprite, this, menu_selector(LayoutEditorUI::onToggle));
-        toggle->setPosition({win.width / 2 - 70, win.height - 20});
-        menu->addChild(toggle);
         this->addChild(menu);
 
         auto overlay = LayoutOverlay::create(this);
@@ -343,14 +329,6 @@ class $modify(LayoutEditorUI, EditorUI) {
             if (ref->getParent()) ref->apply();
         });
         return true;
-    }
-
-    void onToggle(CCObject* sender) {
-        if (!m_fields->overlay) return;
-        m_fields->overlay->switchLayout();
-        auto sprite = static_cast<ButtonSprite*>(
-            static_cast<CCMenuItemSpriteExtra*>(sender)->getNormalImage());
-        sprite->setString(LayoutOverlay::isOld() ? "Old" : "New");
     }
 
     void onLayout(CCObject*) {
