@@ -167,6 +167,47 @@ class DrawOverlay : public CCLayer {
         this->showPicker();
     }
 
+    std::vector<CCNode*> m_nav; // camera up, down, left, right, hide menu
+    bool m_hidden = false;
+
+    void setupNav() {
+        auto win = CCDirector::get()->getWinSize();
+        float x = 50, y = win.height / 2;
+        CCPoint places[] = {{x, y + 32}, {x, y - 32}, {x - 30, y}, {x + 30, y}, {win.width - 40, y}};
+        char const* names[] = {"^", "v", "<", ">", "Hide"};
+        for (int i = 0; i < 5; i++) {
+            auto button = ButtonSprite::create(names[i]);
+            button->setScale(.55f);
+            button->setPosition(places[i]);
+            this->addChild(button);
+            m_nav.push_back(button);
+        }
+    }
+
+    bool navTouch(CCPoint point) {
+        int i = 0;
+        while (i < 5 && !m_nav[i]->boundingBox().containsPoint(point)) i++;
+        if (i == 5) return false;
+        if (i == 4) {
+            m_hidden = !m_hidden;
+            for (auto child : CCArrayExt<CCNode*>(this->getChildren())) {
+                bool stays = child == m_preview;
+                for (auto button : m_nav) stays = stays || child == button;
+                if (!stays) child->setVisible(!m_hidden);
+            }
+            static_cast<ButtonSprite*>(m_nav[4])->setString(m_hidden ? "Menu" : "Hide");
+            return true;
+        }
+        // The level moves opposite to the camera
+        CCPoint moves[] = {{0, -60}, {0, 60}, {60, 0}, {-60, 0}};
+        auto layer = m_editor->m_objectLayer;
+        layer->setPosition(layer->getPosition() + moves[i]);
+        for (auto& p : m_pts) p = p + moves[i];
+        for (auto& p : m_mid) p = p + moves[i];
+        this->showCurve();
+        return true;
+    }
+
 public:
     static DrawOverlay* create(LevelEditorLayer* editor) {
         auto ret = new DrawOverlay();
@@ -199,6 +240,7 @@ public:
         label->setScale(.3f);
         label->setPosition({barX() - 30, barY(3)});
         this->addChild(label);
+        this->setupNav();
         this->setVisible(false);
         return true;
     }
@@ -243,14 +285,17 @@ public:
         auto point = touch->getLocation();
         m_drawing = false;
         m_slider = -1;
+        m_blue = m_yellow = -1;
+        m_moved = true;
+        if (this->navTouch(point)) return true;
         for (int i = 0; i < 5; i++) {
-            if (m_tools[i]->boundingBox().containsPoint(point)) {
+            if (!m_hidden && m_tools[i]->boundingBox().containsPoint(point)) {
                 this->tool(i);
                 return true;
             }
         }
         for (int i = 0; i < 4; i++) {
-            if (std::abs(point.y - barY(i)) < 12 &&
+            if (!m_hidden && std::abs(point.y - barY(i)) < 12 &&
                 point.x > barX() - 10 && point.x < barX() + 190) {
                 m_slider = i;
                 this->pick(point.x);
