@@ -1,0 +1,31 @@
+{
+    "geode": "6.0.0",
+    "gd": {
+        "android": "2.2091"
+    },
+    "id": "player.editor-layout",
+    "name": "Editor Layout",
+    "version": "v1.8.0",
+    "developer": "player",
+    "description": "Move and resize the editor interface",
+    "dependencies": {
+        "geode.node-ids": ">=v1.23.3"
+    },
+    "settings": {
+        "api-key": {
+            "type": "string",
+            "name": "Gemini API key",
+            "default": ""
+        },
+        "model": {
+            "type": "string",
+            "name": "Model",
+            "default": "gemini-3.8-flash"
+        },
+        "brush-object": {
+            "type": "int",
+            "name": "Brush object ID",
+            "default": 211
+        }
+    }
+}
