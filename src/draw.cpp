@@ -12,9 +12,12 @@ class DrawOverlay : public CCLayer {
     CCDrawNode* m_preview = nullptr;
     CCPoint m_start, m_last;
     int m_mode = 0; // 0 = brush, 1 = line, 2 = curve
-    CCPoint m_points[3]; // curve: start, middle handle, end
-    int m_count = 0;     // how many ends are placed
-    int m_grab = -1;     // point under the finger
+    std::vector<CCPoint> m_pts; // blue points
+    std::vector<CCPoint> m_mid; // yellow point of every piece
+    bool m_closed = false;
+    bool m_moved = false;
+    int m_blue = -1, m_yellow = -1; // point under the finger
+    int m_detail = 12;              // straight parts in one piece
     bool m_drawing = false;
     float m_width = 3.f;
 
@@ -37,42 +40,82 @@ class DrawOverlay : public CCLayer {
         for (auto obj : CCArrayExt<GameObject*>(added)) m_strokes.back().push_back(obj);
     }
 
-    // The curve goes through the middle handle
-    CCPoint onCurve(float t) {
-        auto control = m_points[1] * 2.f - (m_points[0] + m_points[2]) * .5f;
+    // Same as selecting the line and pressing the chain button
+    void linkStroke() {
+        if (m_strokes.empty() || m_strokes.back().size() < 2) return;
+        auto objects = CCArray::create();
+        for (auto& obj : m_strokes.back()) objects->addObject(obj);
+        auto ui = m_editor->m_editorUI;
+        ui->deselectAll();
+        ui->selectObjects(objects, true);
+        ui->onGroupSticky(nullptr);
+        ui->deselectAll();
+    }
+
+    // Piece i goes from blue point i to the next one through its yellow point
+    CCPoint onCurve(size_t i, float t) {
+        auto a = m_pts[i], b = m_pts[(i + 1) % m_pts.size()];
+        auto control = m_mid[i] * 2.f - (a + b) * .5f;
         float u = 1.f - t;
-        return m_points[0] * (u * u) + control * (2 * u * t) + m_points[2] * (t * t);
+        return a * (u * u) + control * (2 * u * t) + b * (t * t);
     }
 
     void showCurve() {
         m_preview->clear();
-        if (m_count == 0) return;
-        if (m_count == 1) {
-            m_preview->drawDot(m_points[0], 6, {0, 1, 0, 1});
-            return;
+        for (size_t i = 0; i < m_mid.size(); i++) {
+            for (int k = 0; k < m_detail; k++) {
+                m_preview->drawSegment(onCurve(i, k / (float)m_detail),
+                    onCurve(i, (k + 1) / (float)m_detail), 1.f, {0, 1, 0, 1});
+            }
+            m_preview->drawDot(m_mid[i], 5, {1, 1, 0, 1});
         }
-        for (int i = 0; i < 24; i++) {
-            m_preview->drawSegment(onCurve(i / 24.f), onCurve((i + 1) / 24.f), 1.f, {0, 1, 0, 1});
-        }
-        m_preview->drawDot(m_points[0], 6, {0, 1, 0, 1});
-        m_preview->drawDot(m_points[1], 8, {1, 1, 0, 1});
-        m_preview->drawDot(m_points[2], 6, {0, 1, 0, 1});
+        for (auto& p : m_pts) m_preview->drawDot(p, 6, {0, .6f, 1, 1});
     }
 
     void clearCurve() {
-        m_count = 0;
-        m_grab = -1;
+        m_pts.clear();
+        m_mid.clear();
+        m_closed = false;
+        m_blue = m_yellow = -1;
         m_preview->clear();
     }
 
-    void placeCurve() {
-        if (m_count < 2) return;
-        float length = ccpDistance(m_points[0], m_points[1]) + ccpDistance(m_points[1], m_points[2]);
-        int steps = std::clamp(static_cast<int>(length / 8), 4, 60);
-        m_strokes.emplace_back();
-        for (int i = 0; i < steps; i++) {
-            this->segment(onCurve(i / (float)steps), onCurve((i + 1) / (float)steps));
+    void addPoint(CCPoint p) {
+        if (m_closed) return;
+        if (!m_pts.empty()) m_mid.push_back((m_pts.back() + p) * .5f);
+        m_pts.push_back(p);
+    }
+
+    // Moving a blue point drags the neighbouring yellow ones along
+    void moveBlue(int i, CCPoint p) {
+        auto half = (p - m_pts[i]) * .5f;
+        int n = m_pts.size();
+        if (i < (int)m_mid.size()) m_mid[i] = m_mid[i] + half;
+        int before = i > 0 ? i - 1 : (m_closed ? n - 1 : -1);
+        if (before >= 0) m_mid[before] = m_mid[before] + half;
+        m_pts[i] = p;
+    }
+
+    void undoPoint() {
+        if (m_closed) {
+            m_closed = false;
+            m_mid.pop_back();
+        } else {
+            m_pts.pop_back();
+            if (!m_mid.empty()) m_mid.pop_back();
         }
+        this->showCurve();
+    }
+
+    void placeCurve() {
+        if (m_mid.empty()) return;
+        m_strokes.emplace_back();
+        for (size_t i = 0; i < m_mid.size(); i++) {
+            for (int k = 0; k < m_detail; k++) {
+                this->segment(onCurve(i, k / (float)m_detail), onCurve(i, (k + 1) / (float)m_detail));
+            }
+        }
+        this->linkStroke();
         if (m_strokes.back().empty()) m_strokes.pop_back();
         this->clearCurve();
     }
@@ -95,6 +138,9 @@ class DrawOverlay : public CCLayer {
     // Each bar shows what the color will be at that point
     void showPicker() {
         m_picker->clear();
+        float d = barX() + (m_detail - 2) / 30.f * 180;
+        m_picker->drawSegment({barX(), barY(3)}, {barX() + 180, barY(3)}, 3, {.3f, .3f, .3f, 1});
+        m_picker->drawDot({d, barY(3)}, 9, {0, 1, 0, 1});
         for (int bar = 0; bar < 3; bar++) {
             float y = barY(bar);
             for (int i = 0; i < 36; i++) {
@@ -113,7 +159,11 @@ class DrawOverlay : public CCLayer {
         float t = std::clamp((x - barX()) / 180.f, 0.f, 1.f);
         if (m_slider == 0) m_h = t * 360;
         else if (m_slider == 1) m_s = t;
-        else m_v = t;
+        else if (m_slider == 2) m_v = t;
+        else {
+            m_detail = 2 + static_cast<int>(t * 30);
+            this->showCurve();
+        }
         this->showPicker();
     }
 
@@ -145,6 +195,10 @@ public:
         m_picker = CCDrawNode::create();
         this->addChild(m_picker);
         this->showPicker();
+        auto label = CCLabelBMFont::create("Detail", "bigFont.fnt");
+        label->setScale(.3f);
+        label->setPosition({barX() - 30, barY(3)});
+        this->addChild(label);
         this->setVisible(false);
         return true;
     }
@@ -168,6 +222,7 @@ public:
             m_width = m_width >= 12.f ? 1.5f : m_width * 2;
             Notification::create(fmt::format("Толщина: {}", m_width))->show();
         } else if (i == 2) {
+            if (!m_pts.empty()) return this->undoPoint();
             if (m_strokes.empty()) return;
             for (auto& obj : m_strokes.back()) {
                 if (m_editor->m_objects->containsObject(obj)) {
@@ -194,7 +249,7 @@ public:
                 return true;
             }
         }
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 4; i++) {
             if (std::abs(point.y - barY(i)) < 12 &&
                 point.x > barX() - 10 && point.x < barX() + 190) {
                 m_slider = i;
@@ -203,24 +258,19 @@ public:
             }
         }
         if (m_mode == 2) {
-            m_grab = -1;
-            if (m_count == 0) {
-                m_points[0] = point;
-                m_count = 1;
-            } else if (m_count == 1) {
-                m_points[2] = point;
-                m_points[1] = (m_points[0] + point) * .5f;
-                m_count = 2;
-            } else {
-                float best = 30.f;
-                for (int i = 0; i < 3; i++) {
-                    float d = ccpDistance(point, m_points[i]);
-                    if (d < best) {
-                        best = d;
-                        m_grab = i;
-                    }
-                }
+            m_blue = m_yellow = -1;
+            m_moved = false;
+            m_start = point;
+            float best = 18.f;
+            for (size_t i = 0; i < m_pts.size(); i++) {
+                float d = ccpDistance(point, m_pts[i]);
+                if (d < best) { best = d; m_blue = i; }
             }
+            for (size_t i = 0; i < m_mid.size(); i++) {
+                float d = ccpDistance(point, m_mid[i]);
+                if (d < best) { best = d; m_yellow = i; m_blue = -1; }
+            }
+            if (m_blue < 0 && m_yellow < 0) this->addPoint(point);
             this->showCurve();
             return true;
         }
@@ -236,9 +286,13 @@ public:
             this->pick(point.x);
             return;
         }
-        if (m_mode == 2 && m_grab >= 0) {
-            m_points[m_grab] = point;
+        if (m_mode == 2) {
+            if (ccpDistance(point, m_start) > 5.f) m_moved = true;
+            if (!m_moved) return;
+            if (m_yellow >= 0) m_mid[m_yellow] = point;
+            else if (m_blue >= 0) this->moveBlue(m_blue, point);
             this->showCurve();
+            return;
         }
         if (!m_drawing) return;
         if (m_mode == 1) {
@@ -251,9 +305,17 @@ public:
     }
 
     void ccTouchEnded(CCTouch* touch, CCEvent*) override {
+        // A tap on the first blue point closes the shape
+        if (m_mode == 2 && m_blue == 0 && !m_moved && !m_closed && m_pts.size() > 2) {
+            m_mid.push_back((m_pts.back() + m_pts.front()) * .5f);
+            m_closed = true;
+            m_blue = -1;
+            this->showCurve();
+        }
         if (!m_drawing) return;
         this->segment(m_mode == 1 ? m_start : m_last, touch->getLocation());
         m_preview->clear();
+        this->linkStroke();
         if (m_strokes.back().empty()) m_strokes.pop_back();
     }
 };
