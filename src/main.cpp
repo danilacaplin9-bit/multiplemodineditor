@@ -153,6 +153,14 @@ public:
     }
 
     void open() {
+        // Make the overlay match the screen, so buttons are drawn where they react
+        auto parent = this->getParent();
+        auto zero = parent->convertToNodeSpace({0, 0});
+        auto unit = parent->convertToNodeSpace({1, 1}) - zero;
+        this->setAnchorPoint({0, 0});
+        this->setScaleX(unit.x);
+        this->setScaleY(unit.y);
+        this->setPosition(zero);
         this->apply();  // picks up buttons that other mods added later
         this->setVisible(true);
         for (auto& [node, alpha] : m_alpha) {
