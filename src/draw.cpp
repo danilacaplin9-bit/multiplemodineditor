@@ -28,7 +28,7 @@ class DrawOverlay : public CCLayer {
         if (length < 1.f) return;
         auto data = fmt::format("1,{},2,{},3,{},6,{},128,{},129,{},21,1011,41,1,43,{}a{}a{}a1a1;",
             Mod::get()->getSettingValue<int64_t>("brush-object"),
-            (a.x + b.x) / 2, (a.y + b.y) / 2,
+            (a.x + b.x) / 2, (a.y + b.y) / 2 - 90.f,
             -std::atan2(dy, dx) * 180.f / 3.14159265f,
             (length + m_width / 2) / 30.f, m_width / 30.f,
             static_cast<int>(m_h > 180 ? m_h - 360 : m_h), m_s, m_v - 1.f);
