@@ -233,6 +233,12 @@ class TraceOverlay : public CCLayer {
         if (!added) return;
         for (auto obj : CCArrayExt<GameObject*>(added)) m_added.push_back(obj);
         m_sprite->setVisible(false);
+        // Link the whole outline, like the chain button does
+        auto ui = m_editor->m_editorUI;
+        ui->deselectAll();
+        ui->selectObjects(added, true);
+        ui->onGroupSticky(nullptr);
+        ui->deselectAll();
         Notification::create(fmt::format("Линий: {}", count))->show();
     }
 
