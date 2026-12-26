@@ -242,6 +242,44 @@ class TraceOverlay : public CCLayer {
         Notification::create(fmt::format("Линий: {}", count))->show();
     }
 
+    std::vector<CCNode*> m_nav; // camera up, down, left, right, hide menu
+    bool m_hidden = false;
+
+    void setupNav() {
+        auto win = CCDirector::get()->getWinSize();
+        float x = 50, y = win.height / 2;
+        CCPoint places[] = {{x, y + 32}, {x, y - 32}, {x - 30, y}, {x + 30, y}, {win.width - 40, y}};
+        char const* names[] = {"^", "v", "<", ">", "Hide"};
+        for (int i = 0; i < 5; i++) {
+            auto button = ButtonSprite::create(names[i]);
+            button->setScale(.55f);
+            button->setPosition(places[i]);
+            this->addChild(button);
+            m_nav.push_back(button);
+        }
+    }
+
+    bool navTouch(CCPoint point) {
+        int i = 0;
+        while (i < 5 && !m_nav[i]->boundingBox().containsPoint(point)) i++;
+        if (i == 5) return false;
+        if (i == 4) {
+            m_hidden = !m_hidden;
+            for (auto child : CCArrayExt<CCNode*>(this->getChildren())) {
+                bool stays = false;
+                for (auto button : m_nav) stays = stays || child == button;
+                if (!stays) child->setVisible(!m_hidden);
+            }
+            static_cast<ButtonSprite*>(m_nav[4])->setString(m_hidden ? "Menu" : "Hide");
+            return true;
+        }
+        // The level moves opposite to the camera
+        CCPoint moves[] = {{0, -60}, {0, 60}, {60, 0}, {-60, 0}};
+        auto layer = m_editor->m_objectLayer;
+        layer->setPosition(layer->getPosition() + moves[i]);
+        return true;
+    }
+
 public:
     static TraceOverlay* create(LevelEditorLayer* editor) {
         auto ret = new TraceOverlay();
@@ -275,6 +313,7 @@ public:
             m_tools.push_back(button);
         }
         this->resize();
+        this->setupNav();
         this->setVisible(false);
         return true;
     }
@@ -292,8 +331,9 @@ public:
     bool ccTouchBegan(CCTouch* touch, CCEvent*) override {
         auto point = touch->getLocation();
         m_drag = -1;
+        if (this->navTouch(point)) return true;
         for (int i = 0; i < 5; i++) {
-            if (!m_tools[i]->boundingBox().containsPoint(point)) continue;
+            if (m_hidden || !m_tools[i]->boundingBox().containsPoint(point)) continue;
             if (i == 0) this->pickFile();
             if (i == 1) this->trace();
             if (i == 2) this->removeTrace();
@@ -304,7 +344,7 @@ public:
             }
             return true;
         }
-        m_drag = std::abs(point.y - 30) < 14 ? 1 : std::abs(point.y - 58) < 14 ? 2 : 0;
+        m_drag = m_hidden ? 0 : std::abs(point.y - 30) < 14 ? 1 : std::abs(point.y - 58) < 14 ? 2 : 0;
         m_last = point;
         this->ccTouchMoved(touch, nullptr);
         return true;
