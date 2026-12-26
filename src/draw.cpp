@@ -172,8 +172,8 @@ class DrawOverlay : public CCLayer {
 
     void setupNav() {
         auto win = CCDirector::get()->getWinSize();
-        float x = 50, y = win.height / 2;
-        CCPoint places[] = {{x, y + 32}, {x, y - 32}, {x - 30, y}, {x + 30, y}, {win.width - 40, y}};
+        float x = 75, y = win.height / 2;
+        CCPoint places[] = {{x, y + 32}, {x, y - 32}, {x - 30, y}, {x + 30, y}, {win.width - 65, y}};
         char const* names[] = {"^", "v", "<", ">", "Hide"};
         for (int i = 0; i < 5; i++) {
             auto button = ButtonSprite::create(names[i]);
@@ -246,6 +246,14 @@ public:
     }
 
     void open() {
+        // Make the overlay match the screen, so buttons are drawn where they react
+        auto parent = this->getParent();
+        auto zero = parent->convertToNodeSpace({0, 0});
+        auto unit = parent->convertToNodeSpace({1, 1}) - zero;
+        this->setAnchorPoint({0, 0});
+        this->setScaleX(unit.x);
+        this->setScaleY(unit.y);
+        this->setPosition(zero);
         this->setVisible(true);
         this->setTouchEnabled(true);
     }
