@@ -184,7 +184,6 @@ public:
         if (!CCLayer::init()) return false;
         m_ui = ui;
         auto win = CCDirector::get()->getWinSize();
-        this->addChild(CCLayerColor::create({0, 0, 0, 60}));
         m_frame = CCDrawNode::create();
         this->addChild(m_frame);
         m_bars = CCDrawNode::create();
