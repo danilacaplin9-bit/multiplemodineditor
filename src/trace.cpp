@@ -153,7 +153,7 @@ class TraceOverlay : public CCLayer {
 
         int thin = std::count(grid.begin(), grid.end(), 1);
         if (!thin) return;
-        float thick = std::clamp(cell * area / thin, 1.f, 30.f);
+        float thick = std::clamp(cell * area / thin, 1.f, 5.f);
         std::vector<char> used(W * H, 0);
         auto point = [&](int i) {
             return ccp(i % W - .5f, i / W - .5f);
@@ -161,7 +161,7 @@ class TraceOverlay : public CCLayer {
 
         std::string data;
         int count = 0;
-        float limit = 4.f - 3.4f * m_detail;
+        float limit = 5.f - 4.f * m_detail;
         // First pass starts at line ends, second pass picks up closed loops
         for (int pass = 0; pass < 2; pass++) {
             for (int i = W; i < W * (H - 1); i++) {
@@ -197,10 +197,17 @@ class TraceOverlay : public CCLayer {
                         }
                     }
                 }
-                if (ids.size() < 2) continue;
+                if (ids.size() < 5) continue; // tiny spurs are noise
 
                 std::vector<CCPoint> path;
                 for (int id : ids) path.push_back(point(id));
+                // Smooth out the pixel staircase, ends stay in place
+                for (int round = 0; round < 3; round++) {
+                    auto old = path;
+                    for (size_t n = 1; n + 1 < path.size(); n++) {
+                        path[n] = (old[n - 1] + old[n] * 2.f + old[n + 1]) * .25f;
+                    }
+                }
                 std::vector<CCPoint> corners = {path[0]};
                 // A closed loop is split in half, otherwise it has no baseline
                 size_t middle = path.size() / 2;
@@ -213,7 +220,7 @@ class TraceOverlay : public CCLayer {
                     float length = std::sqrt(dx * dx + dy * dy);
                     if (length <= 0) continue;
                     data += fmt::format("1,211,2,{},3,{},6,{},128,{},129,{},21,1011,41,1,43,0a0a-1a1a1;",
-                        left + (from.x + to.x) / 2 * cell, top - (from.y + to.y) / 2 * cell,
+                        left + (from.x + to.x) / 2 * cell, top - (from.y + to.y) / 2 * cell - 90.f,
                         -std::atan2(dy, dx) * 180.f / 3.14159265f,
                         (length + thick / 2) / 30.f, thick / 30.f);
                     count++;
