@@ -5,7 +5,7 @@
     },
     "id": "player.editor-layout",
     "name": "Editor Layout",
-    "version": "v1.8.0",
+    "version": "v1.14.0",
     "developer": "player",
     "description": "Move and resize the editor interface",
     "dependencies": {
@@ -14,18 +14,23 @@
     "settings": {
         "api-key": {
             "type": "string",
-            "name": "Gemini API key",
+            "name": "API key",
             "default": ""
-        },
-        "model": {
-            "type": "string",
-            "name": "Model",
-            "default": "gemini-3.8-flash"
         },
         "brush-object": {
             "type": "int",
             "name": "Brush object ID",
             "default": 211
+        },
+        "api-url": {
+            "type": "string",
+            "name": "API URL",
+            "default": "https://openrouter.ai/api/v1/chat/completions"
+        },
+        "ai-model": {
+            "type": "string",
+            "name": "Model",
+            "default": "openrouter/free"
         }
     }
 }
