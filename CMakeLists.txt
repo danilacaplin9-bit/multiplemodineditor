@@ -3,7 +3,7 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 project(EditorLayout VERSION 1.0.0)
 
-add_library(${PROJECT_NAME} SHARED src/main.cpp src/ai.cpp src/draw.cpp src/trace.cpp)
+add_library(${PROJECT_NAME} SHARED src/main.cpp src/ai.cpp src/draw.cpp src/trace.cpp src/struct.cpp)
 
 if (NOT DEFINED ENV{GEODE_SDK})
     message(FATAL_ERROR "GEODE_SDK is not set")
