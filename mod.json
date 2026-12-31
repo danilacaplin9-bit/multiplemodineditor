@@ -5,7 +5,7 @@
     },
     "id": "player.editor-layout",
     "name": "Editor Layout",
-    "version": "v1.14.0",
+    "version": "v1.16.0",
     "developer": "player",
     "description": "Move and resize the editor interface",
     "dependencies": {
