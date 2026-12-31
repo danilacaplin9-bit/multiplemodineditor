@@ -2,6 +2,8 @@
 #include <Geode/modify/EditorUI.hpp>
 #include <algorithm>
 #include <cmath>
+#include <map>
+#include <set>
 
 using namespace geode::prelude;
 
@@ -19,6 +21,7 @@ class StructOverlay : public CCLayer {
     float m_zoom = 24.f; // screen size of one cell
     int m_tool = 0;      // 0 = pencil, 1 = eraser, 2 = move
     bool m_drawing = false;
+    int m_picked = 0; // id of the object that was selected in the editor
 
     CCPoint toCell(CCPoint p) { return m_camera + (p - m_area.origin) / m_zoom; }
     CCPoint toScreen(CCPoint c) { return m_area.origin + (c - m_camera) * m_zoom; }
@@ -85,15 +88,87 @@ class StructOverlay : public CCLayer {
         float baseX = std::floor(middle.x / 30) * 30;
         float baseY = std::max(0.f, std::floor((middle.y - 90) / 30) * 30);
 
+        int edge = Mod::get()->getSavedValue<int>("edge-id", 0);
+        int corner = Mod::get()->getSavedValue<int>("corner-id", 0);
+        if (!edge || !corner) {
+            Notification::create("Сначала задайте =Line и =Corner")->show();
+            return;
+        }
+
+        // Everything below is counted in half blocks (15 units)
         std::string data;
-        for (auto& line : m_lines) {
-            auto a = (line.a - ccp(minX, minY)) * 30.f;
-            auto b = (line.b - ccp(minX, minY)) * 30.f;
-            auto d = b - a;
-            data += fmt::format("1,211,2,{},3,{},6,{},128,{},129,{},21,1011;",
-                baseX + (a.x + b.x) / 2, baseY + (a.y + b.y) / 2,
-                -std::atan2(d.y, d.x) * 180.f / 3.14159265f,
-                (ccpLength(d) + 1.5f) / 30.f, 1.5f / 30.f);
+        auto put = [&](int id, float x, float y, int angle, float scale) {
+            data += fmt::format("1,{},2,{},3,{},6,{},128,{},129,{};",
+                id, baseX + x, baseY + y, angle, scale, scale);
+        };
+        // k = 2 are normal blocks, k = 1 are small ones
+        for (int k : {2, 1}) {
+            std::set<std::pair<int, int>> flat, tall; // unit edges, by their start
+            for (auto& line : m_lines) {
+                int x1 = std::lround((line.a.x - minX) * 2), y1 = std::lround((line.a.y - minY) * 2);
+                int x2 = std::lround((line.b.x - minX) * 2), y2 = std::lround((line.b.y - minY) * 2);
+                // drawn coordinates decide the size, not the shifted ones
+                bool half = false;
+                for (float v : {line.a.x, line.a.y, line.b.x, line.b.y}) half = half || v != std::floor(v);
+                if (half != (k == 1)) continue;
+                if (y1 == y2) {
+                    for (int x = std::min(x1, x2); x < std::max(x1, x2); x += k) flat.insert({x, y1});
+                } else if (x1 == x2) {
+                    for (int y = std::min(y1, y2); y < std::max(y1, y2); y += k) tall.insert({x1, y});
+                } else {
+                    // slanted lines stay thin lines
+                    float dx = (x2 - x1) * 15.f, dy = (y2 - y1) * 15.f;
+                    data += fmt::format("1,211,2,{},3,{},6,{},128,{},129,0.05;",
+                        baseX + (x1 + x2) * 7.5f, baseY + (y1 + y2) * 7.5f,
+                        -std::atan2(dy, dx) * 180.f / 3.14159265f,
+                        std::sqrt(dx * dx + dy * dy) / 30.f);
+                }
+            }
+
+            // Flood from outside: what it can't reach is inside a shape
+            std::set<std::pair<int, int>> outside;
+            std::vector<std::pair<int, int>> queue = {{-2 * k, -2 * k}};
+            while (!queue.empty()) {
+                auto [x, y] = queue.back();
+                queue.pop_back();
+                if (x < -2 * k || y < -2 * k || x > 64 || y > 64) continue;
+                if (!outside.insert({x, y}).second) continue;
+                if (!tall.count({x, y})) queue.push_back({x - k, y});
+                if (!tall.count({x + k, y})) queue.push_back({x + k, y});
+                if (!flat.count({x, y})) queue.push_back({x, y - k});
+                if (!flat.count({x, y + k})) queue.push_back({x, y + k});
+            }
+            auto inside = [&](int x, int y) { return !outside.count({x, y}); };
+
+            // Which sides of every block have a line: 1 top, 2 right, 4 bottom, 8 left
+            std::map<std::pair<int, int>, int> blocks;
+            for (auto [x, y] : flat) {
+                // the block is under the line, unless only the upper one is inside
+                if (inside(x, y) && !inside(x, y - k)) blocks[{x, y}] |= 4;
+                else blocks[{x, y - k}] |= 1;
+            }
+            for (auto [x, y] : tall) {
+                if (inside(x - k, y) && !inside(x, y)) blocks[{x - k, y}] |= 2;
+                else blocks[{x, y}] |= 8;
+            }
+
+            float scale = k / 2.f;
+            for (auto [cell, sides] : blocks) {
+                float x = cell.first * 15.f + k * 7.5f, y = cell.second * 15.f + k * 7.5f;
+                int left = sides;
+                // corner sample has lines on top and left
+                int pairs[] = {9, 3, 6, 12};
+                for (int n = 0; n < 4; n++) {
+                    if ((left & pairs[n]) == pairs[n]) {
+                        put(corner, x, y, n * 90, scale);
+                        left &= ~pairs[n];
+                    }
+                }
+                // edge sample has its line on top
+                for (int n = 0; n < 4; n++) {
+                    if (left & (1 << n)) put(edge, x, y, n * 90, scale);
+                }
+            }
         }
         auto added = m_editor->createObjectsFromString(data, true, true);
         if (!added) return;
@@ -132,9 +207,9 @@ public:
         float left = 48, right = win.width - 48, mid = win.width / 2, top = win.height - 60;
         CCPoint places[] = {{left, top - 30}, {left, top - 80},
             {right, top}, {right, top - 50}, {right, top - 100},
-            {mid - 80, 28}, {mid, 28}, {mid + 80, 28}};
-        char const* names[] = {"+", "-", "Pen", "Erase", "Move", "Build", "Clear", "Close"};
-        for (int i = 0; i < 8; i++) {
+            {mid - 80, 28}, {mid, 28}, {mid + 80, 28}, {left, top - 130}, {left, top - 175}};
+        char const* names[] = {"+", "-", "Pen", "Erase", "Move", "Build", "Clear", "Close", "=Line", "=Corner"};
+        for (int i = 0; i < 10; i++) {
             auto button = ButtonSprite::create(names[i]);
             button->setScale(.6f);
             button->setPosition(places[i]);
@@ -145,7 +220,8 @@ public:
         return true;
     }
 
-    void open() {
+    void open(int picked) {
+        m_picked = picked;
         auto parent = this->getParent();
         auto zero = parent->convertToNodeSpace({0, 0});
         auto unit = parent->convertToNodeSpace({1, 1}) - zero;
@@ -164,6 +240,15 @@ public:
     }
 
     void tool(int i) {
+        if (i >= 8) {
+            if (!m_picked) {
+                Notification::create("Выделите объект и откройте Struct заново")->show();
+                return;
+            }
+            Mod::get()->setSavedValue(i == 8 ? "edge-id" : "corner-id", m_picked);
+            Notification::create(fmt::format("Сохранено: объект {}", m_picked))->show();
+            return;
+        }
         if (i < 2) m_zoom = std::clamp(m_zoom * (i == 0 ? 1.25f : .8f), 8.f, 48.f);
         else if (i < 5) {
             m_tool = i - 2;
@@ -181,7 +266,7 @@ public:
         auto point = touch->getLocation();
         m_drawing = false;
         m_last = point;
-        for (int i = 0; i < 8; i++) {
+        for (int i = 0; i < 10; i++) {
             if (m_tools[i]->boundingBox().containsPoint(point)) {
                 m_last = ccp(-1, -1); // this touch belongs to a button
                 this->tool(i);
@@ -243,7 +328,8 @@ class $modify(StructEditorUI, EditorUI) {
     }
 
     void onStruct(CCObject*) {
+        int picked = m_selectedObject ? m_selectedObject->m_objectID : 0;
         this->deselectAll();
-        if (m_fields->overlay) m_fields->overlay->open();
+        if (m_fields->overlay) m_fields->overlay->open(picked);
     }
 };
