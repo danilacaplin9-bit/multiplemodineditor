@@ -21,6 +21,9 @@ class StructOverlay : public CCLayer {
     float m_zoom = 24.f; // screen size of one cell
     int m_tool = 0;      // 0 = pencil, 1 = eraser, 2 = move
     bool m_drawing = false;
+    struct Spike { CCPoint at; float size; int angle; }; // at = bottom left cell corner
+    std::vector<Spike> m_spikes;
+    bool m_mini = false;
     int m_picked = 0; // id of the object that was selected in the editor
 
     CCPoint toCell(CCPoint p) { return m_camera + (p - m_area.origin) / m_zoom; }
@@ -62,10 +65,23 @@ class StructOverlay : public CCLayer {
         for (auto& line : m_lines) {
             clipped(toScreen(line.a), toScreen(line.b), 2.f, {0, .45f, 1, 1});
         }
+        for (auto& spike : m_spikes) {
+            auto center = spike.at + ccp(spike.size, spike.size) * .5f;
+            // corners around the center, turned clockwise by the angle
+            CCPoint shape[3] = {{-.5f, -.5f}, {0, .5f}, {.5f, -.5f}};
+            for (auto& p : shape) {
+                for (int a = 0; a < spike.angle; a += 90) p = ccp(p.y, -p.x);
+                p = toScreen(center + p * spike.size);
+            }
+            for (int i = 0; i < 3; i++) clipped(shape[i], shape[(i + 1) % 3], 1.5f, {.9f, 0, 0, 1});
+        }
         if (m_drawing) clipped(toScreen(m_start), toScreen(m_end), 2.f, {0, .8f, 0, 1});
     }
 
     void erase(CCPoint c) {
+        std::erase_if(m_spikes, [&](Spike const& spike) {
+            return CCRect(spike.at.x, spike.at.y, spike.size, spike.size).containsPoint(c);
+        });
         std::erase_if(m_lines, [&](Line const& line) {
             auto d = line.b - line.a;
             float length = d.x * d.x + d.y * d.y;
@@ -75,12 +91,37 @@ class StructOverlay : public CCLayer {
         });
     }
 
+    void placeSpike(CCPoint c) {
+        float size = m_mini ? .5f : 1.f;
+        CCPoint at = ccp(std::floor(c.x / size) * size, std::floor(c.y / size) * size);
+        if (at.x < 0 || at.y < 0 || at.x >= 30 || at.y >= 30) return;
+        for (auto& spike : m_spikes) {
+            if (spike.at.equals(at) && spike.size == size) {
+                spike.angle = (spike.angle + 90) % 360;
+                return;
+            }
+        }
+        m_spikes.push_back({at, size, 0});
+    }
+
+    void highlight() {
+        int active = m_tool == 3 ? 10 : 2 + m_tool;
+        for (int k : {2, 3, 4, 10}) {
+            static_cast<ButtonSprite*>(m_tools[k])->setColor(k == active ? ccc3(80, 255, 80) : ccc3(255, 255, 255));
+        }
+        static_cast<ButtonSprite*>(m_tools[10])->setString(m_mini ? "Mini" : "Spike");
+    }
+
     void build() {
-        if (m_lines.empty()) return;
+        if (m_lines.empty() && m_spikes.empty()) return;
         float minX = 30, minY = 30;
         for (auto& line : m_lines) {
             minX = std::min({minX, line.a.x, line.b.x});
             minY = std::min({minY, line.a.y, line.b.y});
+        }
+        for (auto& spike : m_spikes) {
+            minX = std::min(minX, std::floor(spike.at.x));
+            minY = std::min(minY, std::floor(spike.at.y));
         }
         // The structure starts at the middle of the screen, on the block grid
         auto win = CCDirector::get()->getWinSize();
@@ -90,7 +131,7 @@ class StructOverlay : public CCLayer {
 
         int edge = Mod::get()->getSavedValue<int>("edge-id", 0);
         int corner = Mod::get()->getSavedValue<int>("corner-id", 0);
-        if (!edge || !corner) {
+        if (!m_lines.empty() && (!edge || !corner)) {
             Notification::create("Сначала задайте =Line и =Corner")->show();
             return;
         }
@@ -170,6 +211,10 @@ class StructOverlay : public CCLayer {
                 }
             }
         }
+        for (auto& spike : m_spikes) {
+            put(8, (spike.at.x - minX + spike.size / 2) * 30, (spike.at.y - minY + spike.size / 2) * 30,
+                spike.angle, spike.size);
+        }
         auto added = m_editor->createObjectsFromString(data, true, true);
         if (!added) return;
         auto ui = m_editor->m_editorUI;
@@ -207,9 +252,9 @@ public:
         float left = 48, right = win.width - 48, mid = win.width / 2, top = win.height - 60;
         CCPoint places[] = {{left, top - 30}, {left, top - 80},
             {right, top}, {right, top - 50}, {right, top - 100},
-            {mid - 80, 28}, {mid, 28}, {mid + 80, 28}, {left, top - 130}, {left, top - 175}};
-        char const* names[] = {"+", "-", "Pen", "Erase", "Move", "Build", "Clear", "Close", "=Line", "=Corner"};
-        for (int i = 0; i < 10; i++) {
+            {mid - 80, 28}, {mid, 28}, {mid + 80, 28}, {left, top - 130}, {left, top - 175}, {right, top - 150}};
+        char const* names[] = {"+", "-", "Pen", "Erase", "Move", "Build", "Clear", "Close", "=Line", "=Corner", "Spike"};
+        for (int i = 0; i < 11; i++) {
             auto button = ButtonSprite::create(names[i]);
             button->setScale(.6f);
             button->setPosition(places[i]);
@@ -229,7 +274,7 @@ public:
         this->setScaleX(unit.x);
         this->setScaleY(unit.y);
         this->setPosition(zero);
-        this->tool(2 + m_tool); // highlights the current tool
+        this->highlight();
         this->redraw();
         this->setVisible(true);
         this->setTouchEnabled(true);
@@ -240,6 +285,11 @@ public:
     }
 
     void tool(int i) {
+        if (i == 10) {
+            if (m_tool == 3) m_mini = !m_mini; // second press switches the size
+            m_tool = 3;
+            return this->highlight();
+        }
         if (i >= 8) {
             if (!m_picked) {
                 Notification::create("Выделите объект и откройте Struct заново")->show();
@@ -252,12 +302,10 @@ public:
         if (i < 2) m_zoom = std::clamp(m_zoom * (i == 0 ? 1.25f : .8f), 8.f, 48.f);
         else if (i < 5) {
             m_tool = i - 2;
-            for (int k = 2; k < 5; k++) {
-                static_cast<ButtonSprite*>(m_tools[k])->setColor(k == i ? ccc3(80, 255, 80) : ccc3(255, 255, 255));
-            }
+            this->highlight();
         }
         else if (i == 5) return this->build();
-        else if (i == 6) m_lines.clear();
+        else if (i == 6) { m_lines.clear(); m_spikes.clear(); }
         else return this->close();
         this->redraw();
     }
@@ -266,7 +314,7 @@ public:
         auto point = touch->getLocation();
         m_drawing = false;
         m_last = point;
-        for (int i = 0; i < 10; i++) {
+        for (int i = 0; i < 11; i++) {
             if (m_tools[i]->boundingBox().containsPoint(point)) {
                 m_last = ccp(-1, -1); // this touch belongs to a button
                 this->tool(i);
@@ -282,6 +330,7 @@ public:
             m_drawing = true;
         }
         if (m_tool == 1) this->erase(toCell(point));
+        if (m_tool == 3) this->placeSpike(toCell(point));
         this->redraw();
         return true;
     }
