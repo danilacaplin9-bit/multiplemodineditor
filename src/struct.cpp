@@ -183,13 +183,13 @@ public:
         m_last = point;
         for (int i = 0; i < 8; i++) {
             if (m_tools[i]->boundingBox().containsPoint(point)) {
-                m_last = {-1, -1}; // this touch belongs to a button
+                m_last = ccp(-1, -1); // this touch belongs to a button
                 this->tool(i);
                 return true;
             }
         }
         if (!m_area.containsPoint(point)) {
-            m_last = {-1, -1};
+            m_last = ccp(-1, -1);
             return true;
         }
         if (m_tool == 0) {
