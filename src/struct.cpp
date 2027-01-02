@@ -1,5 +1,6 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/EditorUI.hpp>
+#include <Geode/ui/Popup.hpp>
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -8,6 +9,130 @@
 using namespace geode::prelude;
 
 // Window with a 30x30 grid. One cell is one block, lines snap to half blocks
+static bool isSpike(int id) {
+    return id == 8 || id == 39 || id == 103 || id == 392;
+}
+
+static bool isSaw(int id) {
+    for (int saw : {88, 89, 98, 183, 184, 185, 186, 187, 188, 397, 398, 399, 678, 679, 680,
+            740, 741, 742, 1619, 1620, 1705, 1706, 1707, 1708, 1709, 1710, 1734, 1735, 1736}) {
+        if (id == saw) return true;
+    }
+    return false;
+}
+
+static int sawSpeed() { return Mod::get()->getSavedValue<int>("saw-speed", 360); }
+static bool sawOn() { return Mod::get()->getSavedValue<bool>("saw-on", false); }
+
+static double spikeShift() { return Mod::get()->getSavedValue<double>("spike-shift", 2.0); }
+static bool spikeOn() { return Mod::get()->getSavedValue<bool>("spike-on", true); }
+
+class SawMenu : public Popup {
+    CCLabelBMFont* m_label = nullptr;
+
+    void button(char const* text, float x, float y, SEL_MenuHandler handler) {
+        auto sprite = ButtonSprite::create(text);
+        sprite->setScale(.7f);
+        auto item = CCMenuItemSpriteExtra::create(sprite, this, handler);
+        item->setPosition({x, y});
+        m_buttonMenu->addChild(item);
+    }
+
+    void refresh() {
+        m_label->setString(fmt::format("{}: {} deg/s", sawOn() ? "ON" : "OFF", sawSpeed()).c_str());
+    }
+
+    void change(int by) {
+        Mod::get()->setSavedValue("saw-speed", std::clamp(sawSpeed() + by, -1440, 1440));
+        this->refresh();
+    }
+
+    void onLess(CCObject*) { this->change(-45); }
+    void onMore(CCObject*) { this->change(45); }
+    void onSwitch(CCObject*) {
+        Mod::get()->setSavedValue("saw-on", !sawOn());
+        this->refresh();
+    }
+
+    bool init() override {
+        if (!Popup::init(240.f, 160.f)) return false;
+        this->setTitle("Saw speed");
+        m_label = CCLabelBMFont::create("", "bigFont.fnt");
+        m_label->setScale(.45f);
+        m_label->setPosition({120, 95});
+        m_mainLayer->addChild(m_label);
+        this->button("-45", 55, 60, menu_selector(SawMenu::onLess));
+        this->button("+45", 185, 60, menu_selector(SawMenu::onMore));
+        this->button("On/Off", 120, 28, menu_selector(SawMenu::onSwitch));
+        this->refresh();
+        return true;
+    }
+
+public:
+    static SawMenu* create() {
+        auto ret = new SawMenu();
+        if (ret->init()) {
+            ret->autorelease();
+            return ret;
+        }
+        delete ret;
+        return nullptr;
+    }
+};
+
+class SpikeMenu : public Popup {
+    CCLabelBMFont* m_label = nullptr;
+
+    void button(char const* text, float x, float y, SEL_MenuHandler handler) {
+        auto sprite = ButtonSprite::create(text);
+        sprite->setScale(.7f);
+        auto item = CCMenuItemSpriteExtra::create(sprite, this, handler);
+        item->setPosition({x, y});
+        m_buttonMenu->addChild(item);
+    }
+
+    void refresh() {
+        m_label->setString(fmt::format("{}: {}", spikeOn() ? "ON" : "OFF", spikeShift()).c_str());
+    }
+
+    void change(float by) {
+        Mod::get()->setSavedValue("spike-shift", std::clamp(spikeShift() + by, -15.0, 15.0));
+        this->refresh();
+    }
+
+    void onLess(CCObject*) { this->change(-.5f); }
+    void onMore(CCObject*) { this->change(.5f); }
+    void onSwitch(CCObject*) {
+        Mod::get()->setSavedValue("spike-on", !spikeOn());
+        this->refresh();
+    }
+
+    bool init() override {
+        if (!Popup::init(240.f, 160.f)) return false;
+        this->setTitle("Spike shift");
+        m_label = CCLabelBMFont::create("", "bigFont.fnt");
+        m_label->setScale(.45f);
+        m_label->setPosition({120, 95});
+        m_mainLayer->addChild(m_label);
+        this->button("-0.5", 55, 60, menu_selector(SpikeMenu::onLess));
+        this->button("+0.5", 185, 60, menu_selector(SpikeMenu::onMore));
+        this->button("On/Off", 120, 28, menu_selector(SpikeMenu::onSwitch));
+        this->refresh();
+        return true;
+    }
+
+public:
+    static SpikeMenu* create() {
+        auto ret = new SpikeMenu();
+        if (ret->init()) {
+            ret->autorelease();
+            return ret;
+        }
+        delete ret;
+        return nullptr;
+    }
+};
+
 class StructOverlay : public CCLayer {
     struct Line { CCPoint a, b; }; // in cells
 
@@ -21,9 +146,14 @@ class StructOverlay : public CCLayer {
     float m_zoom = 24.f; // screen size of one cell
     int m_tool = 0;      // 0 = pencil, 1 = eraser, 2 = move
     bool m_drawing = false;
-    struct Spike { CCPoint at; float size; int angle; }; // at = bottom left cell corner
+    struct Spike { CCPoint at; float size; int angle; int id; int spin; }; // at = bottom left cell corner
     std::vector<Spike> m_spikes;
     bool m_mini = false;
+    std::vector<int> m_ids; // everything from the editor's bottom bar
+    int m_item = 8;         // object placed by a tap
+    int m_page = 0;
+    CCNode* m_icons = nullptr;
+    CCNode* m_palette = nullptr;
     int m_picked = 0; // id of the object that was selected in the editor
 
     CCPoint toCell(CCPoint p) { return m_camera + (p - m_area.origin) / m_zoom; }
@@ -65,15 +195,16 @@ class StructOverlay : public CCLayer {
         for (auto& line : m_lines) {
             clipped(toScreen(line.a), toScreen(line.b), 2.f, {0, .45f, 1, 1});
         }
+        m_icons->removeAllChildren();
         for (auto& spike : m_spikes) {
-            auto center = spike.at + ccp(spike.size, spike.size) * .5f;
-            // corners around the center, turned clockwise by the angle
-            CCPoint shape[3] = {{-.5f, -.5f}, {0, .5f}, {.5f, -.5f}};
-            for (auto& p : shape) {
-                for (int a = 0; a < spike.angle; a += 90) p = ccp(p.y, -p.x);
-                p = toScreen(center + p * spike.size);
+            auto center = toScreen(spike.at + ccp(spike.size, spike.size) * .5f);
+            if (!m_area.containsPoint(center)) continue;
+            if (auto icon = GameObject::createWithKey(spike.id)) {
+                icon->setPosition(center);
+                icon->setScale(spike.size * m_zoom / 30);
+                icon->setRotation(spike.angle);
+                m_icons->addChild(icon);
             }
-            for (int i = 0; i < 3; i++) clipped(shape[i], shape[(i + 1) % 3], 1.5f, {.9f, 0, 0, 1});
         }
         if (m_drawing) clipped(toScreen(m_start), toScreen(m_end), 2.f, {0, .8f, 0, 1});
     }
@@ -101,7 +232,52 @@ class StructOverlay : public CCLayer {
                 return;
             }
         }
-        m_spikes.push_back({at, size, 0});
+        m_spikes.push_back({at, size, 0, m_item, sawSpeed()});
+    }
+
+    void loadBlocks() {
+        m_ids.clear();
+        for (auto bar : CCArrayExt<EditButtonBar*>(m_editor->m_editorUI->m_createButtonBars)) {
+            for (auto node : CCArrayExt<CCNode*>(bar->m_buttonArray)) {
+                auto item = typeinfo_cast<CreateMenuItem*>(node);
+                if (item && item->m_objectID > 0) m_ids.push_back(item->m_objectID);
+            }
+        }
+    }
+
+    CCPoint slotAt(int i) {
+        return {CCDirector::get()->getWinSize().width / 2 + (i - 4) * 34.f, 66};
+    }
+
+    void showPalette() {
+        m_palette->removeAllChildren();
+        for (int i = 0; i < 9 && m_page * 9 + i < (int)m_ids.size(); i++) {
+            int id = m_ids[m_page * 9 + i];
+            if (auto icon = GameObject::createWithKey(id)) {
+                auto size = icon->getContentSize();
+                icon->setScale(26.f / std::max({size.width, size.height, 30.f}));
+                icon->setPosition(slotAt(i));
+                if (id == m_item) icon->setColor({80, 255, 80});
+                m_palette->addChild(icon);
+            }
+        }
+    }
+
+    bool paletteTouch(CCPoint point) {
+        if (std::abs(point.y - 66) > 17) return false;
+        float half = CCDirector::get()->getWinSize().width / 2;
+        int pages = std::max(1, ((int)m_ids.size() + 8) / 9);
+        if (std::abs(point.x - (half - 180)) < 20) m_page = (m_page + pages - 1) % pages;
+        else if (std::abs(point.x - (half + 180)) < 20) m_page = (m_page + 1) % pages;
+        else {
+            int i = static_cast<int>(std::floor((point.x - half) / 34.f + 4.5f));
+            if (i < 0 || i > 8 || m_page * 9 + i >= (int)m_ids.size()) return false;
+            m_item = m_ids[m_page * 9 + i];
+            m_tool = 3;
+            this->highlight();
+        }
+        this->showPalette();
+        return true;
     }
 
     void highlight() {
@@ -212,8 +388,18 @@ class StructOverlay : public CCLayer {
             }
         }
         for (auto& spike : m_spikes) {
-            put(8, (spike.at.x - minX + spike.size / 2) * 30, (spike.at.y - minY + spike.size / 2) * 30,
-                spike.angle, spike.size);
+            float x = (spike.at.x - minX + spike.size / 2) * 30;
+            float y = (spike.at.y - minY + spike.size / 2) * 30;
+            if (isSpike(spike.id) && spikeOn()) {
+                float turn = spike.angle * 3.14159265f / 180.f;
+                x += std::sin(turn) * spikeShift();
+                y += std::cos(turn) * spikeShift();
+            }
+            put(spike.id, x, y, spike.angle, spike.size);
+            if (isSaw(spike.id) && sawOn()) {
+                data.pop_back(); // continue the same object
+                data += fmt::format(",97,{};", spike.spin);
+            }
         }
         auto added = m_editor->createObjectsFromString(data, true, true);
         if (!added) return;
@@ -246,9 +432,19 @@ public:
         if (!CCLayer::init()) return false;
         m_editor = editor;
         auto win = CCDirector::get()->getWinSize();
-        m_area = CCRect(90, 55, win.width - 180, win.height - 80);
+        m_area = CCRect(90, 85, win.width - 180, win.height - 110);
         m_draw = CCDrawNode::create();
         this->addChild(m_draw);
+        m_icons = CCNode::create();
+        this->addChild(m_icons);
+        m_palette = CCNode::create();
+        this->addChild(m_palette);
+        for (int side : {-1, 1}) {
+            auto arrow = ButtonSprite::create(side < 0 ? "<" : ">");
+            arrow->setScale(.5f);
+            arrow->setPosition({win.width / 2 + side * 180, 66});
+            this->addChild(arrow);
+        }
         float left = 48, right = win.width - 48, mid = win.width / 2, top = win.height - 60;
         CCPoint places[] = {{left, top - 30}, {left, top - 80},
             {right, top}, {right, top - 50}, {right, top - 100},
@@ -275,6 +471,8 @@ public:
         this->setScaleY(unit.y);
         this->setPosition(zero);
         this->highlight();
+        this->loadBlocks();
+        this->showPalette();
         this->redraw();
         this->setVisible(true);
         this->setTouchEnabled(true);
@@ -288,6 +486,8 @@ public:
         if (i == 10) {
             if (m_tool == 3) m_mini = !m_mini; // second press switches the size
             m_tool = 3;
+            m_item = 8;
+            this->showPalette();
             return this->highlight();
         }
         if (i >= 8) {
@@ -321,6 +521,11 @@ public:
                 return true;
             }
         }
+        if (this->paletteTouch(point)) {
+            m_last = ccp(-1, -1);
+            this->redraw();
+            return true;
+        }
         if (!m_area.containsPoint(point)) {
             m_last = ccp(-1, -1);
             return true;
@@ -353,7 +558,36 @@ public:
 };
 
 class $modify(StructEditorUI, EditorUI) {
-    struct Fields { StructOverlay* overlay = nullptr; };
+    struct Fields {
+        StructOverlay* overlay = nullptr;
+        Ref<GameObject> fresh; // spike that was just placed
+    };
+
+    void nudge() {
+        Ref<GameObject> spike = m_fields->fresh;
+        m_fields->fresh = nullptr;
+        if (!spikeOn() || !spike || !m_editorLayer->m_objects->containsObject(spike)) return;
+        float turn = spike->getRotation() * 3.14159265f / 180.f;
+        this->moveObject(spike, ccp(std::sin(turn) * spikeShift(), std::cos(turn) * spikeShift()));
+    }
+
+    GameObject* createObject(int id, CCPoint position) {
+        this->nudge();
+        auto object = EditorUI::createObject(id, position);
+        if (object && isSpike(id)) m_fields->fresh = object;
+        if (object && isSaw(id) && sawOn()) {
+            if (auto saw = typeinfo_cast<EnhancedGameObject*>(object)) {
+                saw->m_hasCustomRotation = true;
+                saw->m_rotationSpeed = static_cast<float>(sawSpeed());
+            }
+        }
+        return object;
+    }
+
+    void deselectAll() {
+        this->nudge();
+        EditorUI::deselectAll();
+    }
 
     bool init(LevelEditorLayer* editor) {
         if (!EditorUI::init(editor)) return false;
@@ -367,6 +601,18 @@ class $modify(StructEditorUI, EditorUI) {
             sprite, this, menu_selector(StructEditorUI::onStruct));
         button->setPosition({win.width / 2 + 120, win.height - 20});
         menu->addChild(button);
+        auto sawSprite = ButtonSprite::create("Saw");
+        sawSprite->setScale(.5f);
+        auto sawButton = CCMenuItemSpriteExtra::create(
+            sawSprite, this, menu_selector(StructEditorUI::onSaw));
+        sawButton->setPosition({win.width / 2 - 150, win.height - 20});
+        menu->addChild(sawButton);
+        auto spikeSprite = ButtonSprite::create("Spike");
+        spikeSprite->setScale(.5f);
+        auto spikeButton = CCMenuItemSpriteExtra::create(
+            spikeSprite, this, menu_selector(StructEditorUI::onSpikeMenu));
+        spikeButton->setPosition({win.width / 2 - 195, win.height - 20});
+        menu->addChild(spikeButton);
         this->addChild(menu);
 
         auto overlay = StructOverlay::create(editor);
@@ -374,6 +620,14 @@ class $modify(StructEditorUI, EditorUI) {
         this->addChild(overlay, 1001);
         m_fields->overlay = overlay;
         return true;
+    }
+
+    void onSpikeMenu(CCObject*) {
+        SpikeMenu::create()->show();
+    }
+
+    void onSaw(CCObject*) {
+        SawMenu::create()->show();
     }
 
     void onStruct(CCObject*) {
